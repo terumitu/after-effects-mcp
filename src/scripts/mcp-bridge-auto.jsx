@@ -12,7 +12,18 @@
 
 // --- Function Definitions ---
 
-// --- createComposition (from createComposition.jsx) --- 
+// ExtendScript-compatible ISO 8601 formatter (AE 2026 lacks Date.prototype.toISOString)
+function getISOString(d) {
+    function pad(n) { return n < 10 ? '0' + n : n; }
+    return d.getUTCFullYear() + '-' +
+        pad(d.getUTCMonth() + 1) + '-' +
+        pad(d.getUTCDate()) + 'T' +
+        pad(d.getUTCHours()) + ':' +
+        pad(d.getUTCMinutes()) + ':' +
+        pad(d.getUTCSeconds()) + 'Z';
+}
+
+// --- createComposition (from createComposition.jsx) ---
 function createComposition(args) {
     try {
         var name = args.name || "New Composition";
@@ -1494,6 +1505,531 @@ function getLayerInfo() {
     return JSON.stringify(result, null, 2);
 }
 
+// --- drawNatalChart: render a natal horoscope chart in one ExtendScript pass ---
+function drawNatalChart(args) {
+    function hexToRGB(hex) {
+        if (!hex) { return [1, 1, 1]; }
+        if (hex.charAt(0) === "#") { hex = hex.substring(1); }
+        return [
+            parseInt(hex.substring(0, 2), 16) / 255,
+            parseInt(hex.substring(2, 4), 16) / 255,
+            parseInt(hex.substring(4, 6), 16) / 255
+        ];
+    }
+    function drawCircleStroke(comp, cx, cy, diameter, strokeColor, strokeWidth, name) {
+        var layer = comp.layers.addShape();
+        layer.name = name;
+        var groupContents = layer.property("Contents").addProperty("ADBE Vector Group").property("Contents");
+        groupContents.addProperty("ADBE Vector Shape - Ellipse").property("Size").setValue([diameter, diameter]);
+        var stroke = groupContents.addProperty("ADBE Vector Graphic - Stroke");
+        stroke.property("Color").setValue(strokeColor);
+        stroke.property("Stroke Width").setValue(strokeWidth);
+        stroke.property("Opacity").setValue(100);
+        layer.property("Position").setValue([cx, cy]);
+        return layer;
+    }
+    function drawCircleFill(comp, cx, cy, diameter, fillColor, name) {
+        var layer = comp.layers.addShape();
+        layer.name = name;
+        var groupContents = layer.property("Contents").addProperty("ADBE Vector Group").property("Contents");
+        groupContents.addProperty("ADBE Vector Shape - Ellipse").property("Size").setValue([diameter, diameter]);
+        var fill = groupContents.addProperty("ADBE Vector Graphic - Fill");
+        fill.property("Color").setValue(fillColor);
+        fill.property("Opacity").setValue(100);
+        layer.property("Position").setValue([cx, cy]);
+        return layer;
+    }
+    function drawLineFromCenter(comp, cx, cy, dx, dy, strokeColor, strokeWidth, opacity, name) {
+        var layer = comp.layers.addShape();
+        layer.name = name;
+        var groupContents = layer.property("Contents").addProperty("ADBE Vector Group").property("Contents");
+        var pathProp = groupContents.addProperty("ADBE Vector Shape - Group").property("Path");
+        var shape = new Shape();
+        shape.vertices = [[0, 0], [dx, dy]];
+        shape.inTangents = [[0, 0], [0, 0]];
+        shape.outTangents = [[0, 0], [0, 0]];
+        shape.closed = false;
+        pathProp.setValue(shape);
+        var stroke = groupContents.addProperty("ADBE Vector Graphic - Stroke");
+        stroke.property("Color").setValue(strokeColor);
+        stroke.property("Stroke Width").setValue(strokeWidth);
+        stroke.property("Opacity").setValue(100);
+        layer.property("Position").setValue([cx, cy]);
+        layer.property("Opacity").setValue(opacity);
+        return layer;
+    }
+    function drawTextLabel(comp, text, x, y, fontSize, color, opacity, name) {
+        var layer = comp.layers.addText(text);
+        layer.name = name;
+        var textProp = layer.property("ADBE Text Properties").property("ADBE Text Document");
+        var doc = textProp.value;
+        doc.fontSize = fontSize;
+        doc.fillColor = color;
+        doc.justification = ParagraphJustification.CENTER_JUSTIFY;
+        textProp.setValue(doc);
+        layer.property("Position").setValue([x, y]);
+        layer.property("Opacity").setValue(opacity);
+        return layer;
+    }
+    try {
+        var planets = args.planets || [];
+        var houses = args.houses || [];
+        var compName = args.compName || "Natal_Chart_Test";
+        var compWidth = args.compWidth || 1080;
+        var compHeight = args.compHeight || 1920;
+        var compDuration = args.compDuration || 10;
+        var compFps = args.compFps || 30;
+        var centerX = (args.centerX !== undefined) ? args.centerX : 540;
+        var centerY = (args.centerY !== undefined) ? args.centerY : 960;
+        var outerRadius = args.outerRadius || 400;
+        var plottingRadius = args.plottingRadius || 340;
+        var bgColor = hexToRGB(args.bgColor || "#0A0A2E");
+        var circleColor = hexToRGB(args.circleColor || "#FFFFFF");
+        var houseLineColor = hexToRGB(args.houseLineColor || "#FFFFFF");
+        var houseLineOpacity = (args.houseLineOpacity !== undefined) ? args.houseLineOpacity : 60;
+        var planetMarkerColor = hexToRGB(args.planetMarkerColor || "#FFD700");
+        var planetMarkerSize = args.planetMarkerSize || 20;
+        var textColor = hexToRGB(args.textColor || "#FFFFFF");
+        var centerLabel = args.centerLabel || "NATAL CHART";
+
+        logToPanel("[natal] args parsed. planets=" + planets.length + " houses=" + houses.length);
+
+        var comp = app.project.items.addComp(compName, compWidth, compHeight, 1.0, compDuration, compFps);
+        comp.bgColor = bgColor;
+        logToPanel("[natal] comp created: " + compName);
+        var totalLayers = 0;
+
+        drawCircleStroke(comp, centerX, centerY, outerRadius * 2, circleColor, 2, "OuterCircle");
+        totalLayers++;
+        logToPanel("[natal] outer circle drawn");
+
+        var hi;
+        for (hi = 0; hi < houses.length; hi++) {
+            var haRad = (180 - houses[hi]) * Math.PI / 180;
+            var dx = outerRadius * Math.cos(haRad);
+            var dy = -outerRadius * Math.sin(haRad);
+            drawLineFromCenter(comp, centerX, centerY, dx, dy, houseLineColor, 1, houseLineOpacity, "HouseLine_" + houses[hi]);
+            totalLayers++;
+        }
+        logToPanel("[natal] " + houses.length + " house lines drawn");
+
+        var pi;
+        for (pi = 0; pi < planets.length; pi++) {
+            var p = planets[pi];
+            var paRad = (180 - p.longitude) * Math.PI / 180;
+            var plotX = centerX + plottingRadius * Math.cos(paRad);
+            var plotY = centerY - plottingRadius * Math.sin(paRad);
+            drawCircleFill(comp, plotX, plotY, planetMarkerSize, planetMarkerColor, "Planet_" + p.name);
+            totalLayers++;
+            drawTextLabel(comp, p.name, plotX, plotY + planetMarkerSize + 5, 18, textColor, 100, "Label_" + p.name);
+            totalLayers++;
+            var degX = centerX + (plottingRadius + 35) * Math.cos(paRad);
+            var degY = centerY - (plottingRadius + 35) * Math.sin(paRad);
+            var degStr = Math.round(p.longitude) + String.fromCharCode(176);
+            drawTextLabel(comp, degStr, degX, degY, 14, textColor, 70, "Deg_" + p.name);
+            totalLayers++;
+        }
+        logToPanel("[natal] " + planets.length + " planets plotted");
+
+        drawTextLabel(comp, centerLabel, centerX, centerY, 40, textColor, 100, "CenterLabel");
+        totalLayers++;
+        logToPanel("[natal] center label drawn, total layers=" + totalLayers);
+
+        return JSON.stringify({
+            status: "success", message: "Natal chart drawn successfully",
+            chart: {
+                compName: comp.name, compId: comp.id,
+                width: comp.width, height: comp.height,
+                duration: comp.duration, frameRate: comp.frameRate,
+                totalLayers: totalLayers,
+                planetCount: planets.length, houseCount: houses.length,
+                center: [centerX, centerY],
+                outerRadius: outerRadius, plottingRadius: plottingRadius
+            }
+        }, null, 2);
+    } catch (error) {
+        logToPanel("[natal] ERROR: " + error.toString());
+        return JSON.stringify({ status: "error", message: error.toString(), location: "drawNatalChart" }, null, 2);
+    }
+}
+
+// --- drawAspectLines: overlay chord lines for astrological aspects on an existing chart ---
+function drawAspectLines(args) {
+    function findCompByName(compName) {
+        for (var i = 1; i <= app.project.numItems; i++) {
+            var item = app.project.item(i);
+            if (item instanceof CompItem && item.name === compName) { return item; }
+        }
+        return null;
+    }
+    function aspectColor(type) {
+        // RGB values from task spec (0-255), converted to AE's 0-1 float range
+        if (type === "conjunction") { return [255 / 255, 255 / 255, 255 / 255]; }
+        if (type === "opposition")  { return [180 / 255, 100 / 255, 255 / 255]; }
+        if (type === "trine")       { return [100 / 255, 180 / 255, 255 / 255]; }
+        if (type === "square")      { return [255 / 255,  80 / 255,  80 / 255]; }
+        if (type === "sextile")     { return [100 / 255, 255 / 255, 150 / 255]; }
+        return [1, 1, 1];
+    }
+    function drawChord(comp, cx, cy, dx1, dy1, dx2, dy2, strokeColor, strokeWidth, opacity01, name) {
+        var layer = comp.layers.addShape();
+        layer.name = name;
+        var groupContents = layer.property("Contents").addProperty("ADBE Vector Group").property("Contents");
+        var pathProp = groupContents.addProperty("ADBE Vector Shape - Group").property("Path");
+        var shape = new Shape();
+        shape.vertices = [[dx1, dy1], [dx2, dy2]];
+        shape.inTangents = [[0, 0], [0, 0]];
+        shape.outTangents = [[0, 0], [0, 0]];
+        shape.closed = false;
+        pathProp.setValue(shape);
+        var stroke = groupContents.addProperty("ADBE Vector Graphic - Stroke");
+        stroke.property("Color").setValue(strokeColor);
+        stroke.property("Stroke Width").setValue(strokeWidth);
+        stroke.property("Opacity").setValue(100);
+        layer.property("Position").setValue([cx, cy]);
+        // args.opacity is 0.0-1.0 per spec (orb-based pre-computed); AE Opacity uses 0-100
+        layer.property("Opacity").setValue(opacity01 * 100);
+        return layer;
+    }
+    try {
+        var compName = args.compName;
+        var center = args.center || [540, 960];
+        var radius = args.radius || 340;
+        var aspects = args.aspects || [];
+        var strokeWidth = (args.strokeWidth !== undefined) ? args.strokeWidth : 1.5;
+
+        logToPanel("[aspects] args parsed. compName=" + compName + " aspects=" + aspects.length);
+
+        if (!compName) { throw new Error("compName is required"); }
+        var comp = findCompByName(compName);
+        if (!comp) { throw new Error("No composition found with name '" + compName + "'"); }
+
+        var cx = center[0];
+        var cy = center[1];
+        var totalLayers = 0;
+
+        var ai;
+        for (ai = 0; ai < aspects.length; ai++) {
+            var a = aspects[ai];
+            // Same angular convention as drawNatalChart: 0° longitude is at the left (west).
+            var fromRad = (180 - a.from_angle) * Math.PI / 180;
+            var toRad   = (180 - a.to_angle)   * Math.PI / 180;
+            var dx1 =  radius * Math.cos(fromRad);
+            var dy1 = -radius * Math.sin(fromRad);
+            var dx2 =  radius * Math.cos(toRad);
+            var dy2 = -radius * Math.sin(toRad);
+            var color = aspectColor(a.aspect_type);
+            var opacity = (a.opacity !== undefined) ? a.opacity : 1.0;
+            var name = "Aspect_" + a.from_angle + "_" + a.to_angle + "_" + a.aspect_type;
+            drawChord(comp, cx, cy, dx1, dy1, dx2, dy2, color, strokeWidth, opacity, name);
+            totalLayers++;
+        }
+        logToPanel("[aspects] " + totalLayers + " aspect lines drawn");
+
+        return JSON.stringify({
+            status: "success", message: "Aspect lines drawn successfully",
+            result: {
+                compName: comp.name, compId: comp.id,
+                aspectCount: aspects.length, totalLayers: totalLayers,
+                center: [cx, cy], radius: radius
+            }
+        }, null, 2);
+    } catch (error) {
+        logToPanel("[aspects] ERROR: " + error.toString());
+        return JSON.stringify({ status: "error", message: error.toString(), location: "drawAspectLines" }, null, 2);
+    }
+}
+
+// --- setupTransitLayers: pre-create transit planet layers + aspect line layers for bulk keyframe animation ---
+function setupTransitLayers(args) {
+    function findCompByName(compName) {
+        for (var i = 1; i <= app.project.numItems; i++) {
+            var item = app.project.item(i);
+            if (item instanceof CompItem && item.name === compName) { return item; }
+        }
+        return null;
+    }
+    function createTransitPlanetLayer(comp, pname, planet_size, center, normal_color) {
+        var layer = comp.layers.addShape();
+        layer.name = "Transit_" + pname;
+        var groupContents = layer.property("Contents").addProperty("ADBE Vector Group").property("Contents");
+        groupContents.addProperty("ADBE Vector Shape - Ellipse").property("Size").setValue([planet_size, planet_size]);
+        var fill = groupContents.addProperty("ADBE Vector Graphic - Fill");
+        fill.property("Color").setValue(normal_color);
+        fill.property("Opacity").setValue(100);
+        layer.property("Position").setValue([center[0], center[1]]);
+        // Tint effect (color animation target). Sub-property indices are stable across locales:
+        // 1 = Map Black To, 2 = Map White To, 3 = Amount to Tint.
+        var tint = layer.Effects.addProperty("ADBE Tint");
+        tint.property(1).setValue([0, 0, 0]);
+        tint.property(2).setValue(normal_color);
+        tint.property(3).setValue(100);
+        // Glow for planet-level flash (reserve, bulk currently flashes aspects).
+        var glow = layer.Effects.addProperty("ADBE Glow");
+        glow.property(4).setValue(0); // Glow Intensity
+        return layer;
+    }
+    function createAspectLineLayer(comp, pairKey, center, parentLayer) {
+        var layer = comp.layers.addShape();
+        layer.name = "Aspect_" + pairKey;
+        var groupContents = layer.property("Contents").addProperty("ADBE Vector Group").property("Contents");
+        var pathProp = groupContents.addProperty("ADBE Vector Shape - Group").property("Path");
+        var shape = new Shape();
+        shape.vertices = [[0, 0], [0, 0]];
+        shape.inTangents = [[0, 0], [0, 0]];
+        shape.outTangents = [[0, 0], [0, 0]];
+        shape.closed = false;
+        pathProp.setValue(shape);
+        var stroke = groupContents.addProperty("ADBE Vector Graphic - Stroke");
+        stroke.property("Color").setValue([1, 1, 1]);
+        stroke.property("Stroke Width").setValue(1.5);
+        stroke.property("Opacity").setValue(100);
+        layer.property("Position").setValue([center[0], center[1]]);
+        layer.property("Opacity").setValue(0);
+        // Glow for exact_today flash animation (keyframed in bulk).
+        var glow = layer.Effects.addProperty("ADBE Glow");
+        glow.property(4).setValue(0);
+        // Parent to transit planet; then place at parent-local [0,0] so local origin coincides with parent anchor.
+        if (parentLayer) {
+            layer.parent = parentLayer;
+            layer.property("Position").setValue([0, 0]);
+        }
+        return layer;
+    }
+    try {
+        var compName = args.compName;
+        if (!compName) { throw new Error("compName is required"); }
+        var comp = findCompByName(compName);
+        if (!comp) { throw new Error("No composition found with name '" + compName + "'"); }
+
+        var transit_planets = args.transit_planets || [];
+        var aspect_pairs = args.aspect_pairs || [];
+        var center = args.center || [540, 960];
+        var planet_size = args.planet_size || 24;
+        var normal_color = args.normal_color || [1.0, 0.84, 0.0];
+
+        logToPanel("[setupTransit] args parsed. planets=" + transit_planets.length + " pairs=" + aspect_pairs.length);
+
+        app.beginUndoGroup("setupTransitLayers");
+        try {
+            var planetLayers = {};
+            var tpi;
+            for (tpi = 0; tpi < transit_planets.length; tpi++) {
+                var pname = transit_planets[tpi];
+                planetLayers[pname] = createTransitPlanetLayer(comp, pname, planet_size, center, normal_color);
+            }
+            logToPanel("[setupTransit] " + transit_planets.length + " planet layers created");
+
+            var created_aspects = 0;
+            var api;
+            for (api = 0; api < aspect_pairs.length; api++) {
+                var pair = aspect_pairs[api];
+                var parentLyr = planetLayers[pair.transit_body];
+                if (!parentLyr) { continue; }
+                createAspectLineLayer(comp, pair.transit_body + "_" + pair.natal_body, center, parentLyr);
+                created_aspects++;
+            }
+            logToPanel("[setupTransit] " + created_aspects + " aspect layers created");
+        } finally {
+            app.endUndoGroup();
+        }
+
+        return JSON.stringify({
+            status: "success",
+            transit_layers_created: transit_planets.length,
+            aspect_layers_created: aspect_pairs.length,
+            total_layers_created: transit_planets.length + aspect_pairs.length
+        }, null, 2);
+    } catch (error) {
+        logToPanel("[setupTransit] ERROR: " + error.toString());
+        return JSON.stringify({ status: "error", message: error.toString(), location: "setupTransitLayers" }, null, 2);
+    }
+}
+
+// --- setTransitKeyframesBulk: insert 365-day position / color / opacity / path / flash keyframes in one pass ---
+function setTransitKeyframesBulk(args) {
+    function findCompByName(compName) {
+        for (var i = 1; i <= app.project.numItems; i++) {
+            var item = app.project.item(i);
+            if (item instanceof CompItem && item.name === compName) { return item; }
+        }
+        return null;
+    }
+    try {
+        var compName = args.compName;
+        if (!compName) { throw new Error("compName is required"); }
+        var comp = findCompByName(compName);
+        if (!comp) { throw new Error("No composition found with name '" + compName + "'"); }
+
+        var natal = args.natal || {};
+        var timeline = args.timeline || [];
+        var center = args.center || [540, 960];
+        var plottingRadius = args.plottingRadius || 340;
+        var retrograde_color = args.retrograde_color || [1.0, 0.3, 0.1];
+        var normal_color = args.normal_color || [1.0, 0.84, 0.0];
+        var orb_limits = args.orb_limits || { conjunction: 5.0, opposition: 5.0, trine: 4.0, square: 4.0, sextile: 2.0 };
+
+        logToPanel("[transitBulk] parsed. timeline=" + timeline.length + " days");
+
+        var posKeys = 0, colorKeys = 0, opacityKeys = 0, pathKeys = 0, flashKeys = 0;
+
+        app.beginUndoGroup("setTransitKeyframesBulk");
+        app.beginSuppressDialogs();
+        try {
+            // Build layerName -> layer dictionary (O(numLayers) one pass).
+            var layerDict = {};
+            var li;
+            for (li = 1; li <= comp.numLayers; li++) {
+                var lyr = comp.layer(li);
+                layerDict[lyr.name] = lyr;
+            }
+
+            // Cache transit planet property refs.
+            var transitCache = {};
+            if (timeline.length > 0) {
+                var firstBodies = timeline[0].bodies || [];
+                var tpi;
+                for (tpi = 0; tpi < firstBodies.length; tpi++) {
+                    var pname = firstBodies[tpi].name;
+                    var tlyr = layerDict["Transit_" + pname];
+                    if (!tlyr) { continue; }
+                    transitCache[pname] = {
+                        position: tlyr.property("Transform").property("Position"),
+                        tintMapWhite: tlyr.Effects.property("ADBE Tint").property(2),
+                        prevRetro: null
+                    };
+                }
+            }
+
+            // Cache aspect layer property refs.
+            var aspectCache = {};
+            var lname;
+            for (lname in layerDict) {
+                if (lname.indexOf("Aspect_") === 0) {
+                    var alyr = layerDict[lname];
+                    aspectCache[lname.substring(7)] = {
+                        opacity: alyr.property("Transform").property("Opacity"),
+                        path: alyr.property("Contents").property("ADBE Vector Group").property("Contents").property("ADBE Vector Shape - Group").property("Path"),
+                        glow: alyr.Effects.property("ADBE Glow").property(4)
+                    };
+                }
+            }
+
+            // Phase 1: transit planet Position + Tint color keyframes.
+            var d;
+            for (d = 0; d < timeline.length; d++) {
+                var day = timeline[d];
+                var t_sec = day.time_seconds;
+                var bodies = day.bodies || [];
+                var bi;
+                for (bi = 0; bi < bodies.length; bi++) {
+                    var body = bodies[bi];
+                    var cache = transitCache[body.name];
+                    if (!cache) { continue; }
+                    var paRad = (180 - body.longitude) * Math.PI / 180;
+                    var plotX = center[0] + plottingRadius * Math.cos(paRad);
+                    var plotY = center[1] - plottingRadius * Math.sin(paRad);
+                    cache.position.setValueAtTime(t_sec, [plotX, plotY]);
+                    posKeys++;
+                    if (cache.prevRetro === null || cache.prevRetro !== body.retrograde) {
+                        var targetColor = body.retrograde ? retrograde_color : normal_color;
+                        cache.tintMapWhite.setValueAtTime(t_sec, targetColor);
+                        colorKeys++;
+                        cache.prevRetro = body.retrograde;
+                    }
+                }
+            }
+
+            // Phase 2: aspect opacity/path/flash keyframes (every pair every day).
+            var d2;
+            for (d2 = 0; d2 < timeline.length; d2++) {
+                var day2 = timeline[d2];
+                var t_sec2 = day2.time_seconds;
+                var aspects = day2.aspects || [];
+                var bodies2 = day2.bodies || [];
+
+                var activeMap = {};
+                var ai;
+                for (ai = 0; ai < aspects.length; ai++) {
+                    var asp = aspects[ai];
+                    activeMap[asp.transit_body + "_" + asp.natal_body] = asp;
+                }
+                var bodyLonMap = {};
+                var bi2;
+                for (bi2 = 0; bi2 < bodies2.length; bi2++) {
+                    bodyLonMap[bodies2[bi2].name] = bodies2[bi2].longitude;
+                }
+
+                var key;
+                for (key in aspectCache) {
+                    var ac = aspectCache[key];
+                    if (activeMap[key]) {
+                        var aspData = activeMap[key];
+                        var orbLimit = orb_limits[aspData.aspect_type];
+                        if (orbLimit === undefined || orbLimit === null) { orbLimit = 5.0; }
+                        var op01 = 1.0 - (aspData.orb / orbLimit);
+                        if (op01 < 0) { op01 = 0; }
+                        if (op01 > 1) { op01 = 1; }
+                        ac.opacity.setValueAtTime(t_sec2, op01 * 100);
+                        opacityKeys++;
+
+                        var us = key.indexOf("_");
+                        var tb = key.substring(0, us);
+                        var nb = key.substring(us + 1);
+                        var tlon = bodyLonMap[tb];
+                        var nObj = natal[nb];
+                        if (tlon !== undefined && nObj) {
+                            var nlon = nObj.longitude;
+                            var t_paRad = (180 - tlon) * Math.PI / 180;
+                            var n_paRad = (180 - nlon) * Math.PI / 180;
+                            var t_X = plottingRadius * Math.cos(t_paRad);
+                            var t_Y = -plottingRadius * Math.sin(t_paRad);
+                            var n_X = plottingRadius * Math.cos(n_paRad);
+                            var n_Y = -plottingRadius * Math.sin(n_paRad);
+                            var shape = new Shape();
+                            shape.vertices = [[0, 0], [n_X - t_X, n_Y - t_Y]];
+                            shape.inTangents = [[0, 0], [0, 0]];
+                            shape.outTangents = [[0, 0], [0, 0]];
+                            shape.closed = false;
+                            ac.path.setValueAtTime(t_sec2, shape);
+                            pathKeys++;
+                        }
+
+                        if (aspData.exact_today) {
+                            ac.glow.setValueAtTime(t_sec2 - 0.05, 0);
+                            ac.glow.setValueAtTime(t_sec2, 5);
+                            ac.glow.setValueAtTime(t_sec2 + 0.05, 0);
+                            flashKeys += 3;
+                        }
+                    } else {
+                        ac.opacity.setValueAtTime(t_sec2, 0);
+                        opacityKeys++;
+                    }
+                }
+            }
+
+            logToPanel("[transitBulk] done. pos=" + posKeys + " color=" + colorKeys + " opacity=" + opacityKeys + " path=" + pathKeys + " flash=" + flashKeys);
+        } finally {
+            try { app.endSuppressDialogs(false); } catch (e1) {}
+            try { app.endUndoGroup(); } catch (e2) {}
+        }
+
+        return JSON.stringify({
+            status: "success",
+            result: {
+                planet_position_keyframes: posKeys,
+                planet_color_keyframes: colorKeys,
+                aspect_opacity_keyframes: opacityKeys,
+                aspect_path_keyframes: pathKeys,
+                flash_keyframes: flashKeys
+            }
+        }, null, 2);
+    } catch (error) {
+        logToPanel("[transitBulk] ERROR: " + error.toString());
+        return JSON.stringify({ status: "error", message: error.toString(), location: "setTransitKeyframesBulk" }, null, 2);
+    }
+}
+
 // Execute command
 function executeCommand(command, args) {
     var result = "";
@@ -1595,6 +2131,26 @@ function executeCommand(command, args) {
                 result = setLayerMask(args);
                 logToPanel("Returned from setLayerMask.");
                 break;
+            case "drawNatalChart":
+                logToPanel("Calling drawNatalChart function...");
+                result = drawNatalChart(args);
+                logToPanel("Returned from drawNatalChart.");
+                break;
+            case "drawAspectLines":
+                logToPanel("Calling drawAspectLines function...");
+                result = drawAspectLines(args);
+                logToPanel("Returned from drawAspectLines.");
+                break;
+            case "setupTransitLayers":
+                logToPanel("Calling setupTransitLayers function...");
+                result = setupTransitLayers(args);
+                logToPanel("Returned from setupTransitLayers.");
+                break;
+            case "setTransitKeyframesBulk":
+                logToPanel("Calling setTransitKeyframesBulk function...");
+                result = setTransitKeyframesBulk(args);
+                logToPanel("Returned from setTransitKeyframesBulk.");
+                break;
             default:
                 result = JSON.stringify({ error: "Unknown command: " + command });
         }
@@ -1608,7 +2164,7 @@ function executeCommand(command, args) {
         try {
             var resultObj = JSON.parse(resultString);
             // Add a timestamp to help identify if we're getting fresh results
-            resultObj._responseTimestamp = new Date().toISOString();
+            resultObj._responseTimestamp = getISOString(new Date());
             resultObj._commandExecuted = command;
             resultString = JSON.stringify(resultObj, null, 2);
             logToPanel("Added timestamp to result JSON for tracking freshness.");

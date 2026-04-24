@@ -21,16 +21,43 @@ const __dirname = path.dirname(__filename);
 const SCRIPTS_DIR = path.join(__dirname, "scripts");
 const TEMP_DIR = path.join(__dirname, "temp");
 
-// Get the correct directory for AE bridge files
-// Use ~/Documents/ae-mcp-bridge for reliable cross-process access
+// Get the correct directory for AE bridge files.
+// AE's Folder.myDocuments resolves the Windows shell Personal folder, which may
+// be redirected to OneDrive and localized (e.g. "OneDrive\\ドキュメント").
+// Node's os.homedir() + "Documents" does not follow that redirect, so we must
+// match AE's resolution. Priority:
+//   1. AE_MCP_BRIDGE_DIR env override
+//   2. First existing candidate among OneDrive-redirected / localized paths
+//   3. ~/Documents/ae-mcp-bridge as last resort (created if absent)
 function getAETempDir(): string {
-  const homeDir = os.homedir();
-  const bridgeDir = path.join(homeDir, 'Documents', 'ae-mcp-bridge');
-  // Ensure the directory exists
-  if (!fs.existsSync(bridgeDir)) {
-    fs.mkdirSync(bridgeDir, { recursive: true });
+  const ensure = (dir: string): string => {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    return dir;
+  };
+
+  const override = process.env.AE_MCP_BRIDGE_DIR;
+  if (override && override.length > 0) {
+    return ensure(override);
   }
-  return bridgeDir;
+
+  const homeDir = os.homedir();
+  const candidates = [
+    path.join(homeDir, 'OneDrive', 'ドキュメント', 'ae-mcp-bridge'),
+    path.join(homeDir, 'OneDrive', 'Documents', 'ae-mcp-bridge'),
+    path.join(homeDir, 'Documents', 'ae-mcp-bridge'),
+  ];
+
+  // Prefer any existing candidate so we stay aligned with AE if the folder
+  // was already created by the Bridge panel.
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  return ensure(candidates[0]);
 }
 
 // Headless CLI execution has been removed. All interactions are routed through the Bridge panel.
@@ -190,7 +217,11 @@ server.tool(
       "setCompositionProperties",
       "duplicateLayer",
       "deleteLayer",
-      "setLayerMask"
+      "setLayerMask",
+      "drawNatalChart",
+      "drawAspectLines",
+      "setupTransitLayers",
+      "setTransitKeyframesBulk"
     ];
     
     if (!allowedScripts.includes(script)) {
@@ -906,6 +937,62 @@ To apply the "cinematic-look" template:
         }
       ]
     };
+  }
+);
+
+// Tool for drawing a natal horoscope chart in a single pass
+server.tool(
+  "draw-natal-chart",
+  "Draw a natal horoscope chart in After Effects from planet/house data. Creates composition and all shape/text layers in one ExtendScript pass.",
+  {
+    planets: z.array(z.object({
+      name: z.string().describe("Planet name (e.g., 'Sun', 'Moon')"),
+      longitude: z.number().describe("Longitude in degrees (0-360)")
+    })).describe("Array of planet positions."),
+    houses: z.array(z.number()).describe("Array of house cusp longitudes in degrees (typically 12 values)."),
+    compName: z.string().optional().describe("Composition name (default: 'Natal_Chart_Test')"),
+    compWidth: z.number().int().positive().optional().describe("Composition width in pixels (default: 1080)"),
+    compHeight: z.number().int().positive().optional().describe("Composition height in pixels (default: 1920)"),
+    compDuration: z.number().positive().optional().describe("Duration in seconds (default: 10)"),
+    compFps: z.number().positive().optional().describe("Frame rate (default: 30)"),
+    centerX: z.number().optional().describe("Chart center X in comp coords (default: 540)"),
+    centerY: z.number().optional().describe("Chart center Y in comp coords (default: 960)"),
+    outerRadius: z.number().positive().optional().describe("Outer circle radius in px (default: 400)"),
+    plottingRadius: z.number().positive().optional().describe("Planet-plotting radius in px (default: 340)"),
+    bgColor: z.string().optional().describe("Background color hex (default: '#0A0A2E')"),
+    circleColor: z.string().optional().describe("Outer circle stroke color hex (default: '#FFFFFF')"),
+    houseLineColor: z.string().optional().describe("House boundary line color hex (default: '#FFFFFF')"),
+    houseLineOpacity: z.number().min(0).max(100).optional().describe("House line opacity 0-100 (default: 60)"),
+    planetMarkerColor: z.string().optional().describe("Planet marker fill color hex (default: '#FFD700')"),
+    planetMarkerSize: z.number().positive().optional().describe("Planet marker diameter in px (default: 20)"),
+    textColor: z.string().optional().describe("Text color hex (default: '#FFFFFF')"),
+    centerLabel: z.string().optional().describe("Center label text (default: 'NATAL CHART')")
+  },
+  async (params) => {
+    try {
+      clearResultsFile();
+      writeCommandFile("drawNatalChart", params);
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Command to draw natal chart queued (planets=${params.planets.length}, houses=${params.houses.length}).\n` +
+                  `Please ensure the "MCP Bridge Auto" panel is open in After Effects.\n` +
+                  `Use the "get-results" tool after a few seconds to check for results.`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error queuing draw-natal-chart: ${String(error)}`
+          }
+        ],
+        isError: true
+      };
+    }
   }
 );
 
